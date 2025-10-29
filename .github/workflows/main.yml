@@ -18,36 +18,67 @@ jobs:
                              -Name "UserAuthentication" -Value 0 -Force
           Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' `
                              -Name "SecurityLayer" -Value 0 -Force
+          # Remove any existing rule with the same name to avoid duplication
           netsh advfirewall firewall delete rule name="RDP-Localtonet"
-          netsh advfirewall firewall add rule name="RDP-Localtonet" dir=in action=allow protocol=TCP localport=3389
+
+          # Allow incoming connections on port 3389
+          netsh advfirewall firewall add rule name="RDP-Localtonet" `
+            dir=in action=allow protocol=TCP localport=3389
+          # (Optional) Restart the Remote Desktop service to ensure changes take effect
           Restart-Service -Name TermService -Force
 
-      - name: Create RDP User (muin12)
+      - name: Create RDP User (Muin12)
         run: |
-          $password = "muin12"
-          $securePass = ConvertTo-SecureString $password -AsPlainText -Force
-          New-LocalUser -Name "muin12" -Password $securePass -AccountNeverExpires
-          Add-LocalGroupMember -Group "Administrators" -Member "muin12"
-          Add-LocalGroupMember -Group "Remote Desktop Users" -Member "muin12"
-          echo "RDP_CREDS=User: muin12 | Password: muin12" >> $env:GITHUB_ENV
+          $User = "Muin12"
+          $Password = "Muin12!!"
+          $securePass = ConvertTo-SecureString $Password -AsPlainText -Force
+
+          # If user exists, update the password; otherwise create the user
+          if (Get-LocalUser -Name $User -ErrorAction SilentlyContinue) {
+              Write-Host "User $User already exists — updating password."
+              # Use net user to reliably update password
+              net user $User $Password
+          } else {
+              New-LocalUser -Name $User -Password $securePass -AccountNeverExpires -ErrorAction Stop
+          }
+
+          # Ensure group memberships
+          Add-LocalGroupMember -Group "Administrators" -Member $User -ErrorAction SilentlyContinue
+          Add-LocalGroupMember -Group "Remote Desktop Users" -Member $User -ErrorAction SilentlyContinue
+
+          # Export creds to environment for later steps
+          echo "RDP_CREDS=User: $User | Password: $Password" >> $env:GITHUB_ENV
+
+          if (-not (Get-LocalUser -Name $User)) {
+              Write-Error "User creation or update failed"
+              exit 1
+          }
 
       - name: Install Localtonet
         run: |
-          Invoke-WebRequest -Uri "https://localtonet.com/download/localtonet-windows-amd64.zip" -OutFile "$env:TEMP\localtonet.zip"
-          Expand-Archive -Path "$env:TEMP\localtonet.zip" -DestinationPath "C:\localtonet" -Force
-          Remove-Item "$env:TEMP\localtonet.zip" -Force
+          $url = "https://localtonet.com/download/localtonet-windows-amd64.zip"
+          $path = "$env:TEMP\localtonet.zip"
+          Invoke-WebRequest -Uri $url -OutFile $path
+          Expand-Archive -Path $path -DestinationPath "C:\localtonet" -Force
+          Remove-Item $path -Force
 
       - name: Establish Localtonet Connection
         run: |
           cd C:\localtonet
+          # Login with Localtonet auth token (from repo secret)
           .\localtonet.exe authtoken ${{ secrets.LOCALTONET_AUTH_TOKEN }}
+
+          # Create a TCP tunnel for RDP port 3389 (runs in background)
           Start-Process -FilePath ".\localtonet.exe" -ArgumentList "tcp", "--port", "3389" -NoNewWindow
           Start-Sleep -Seconds 10
+
+          # Write a pointer to dashboard (you can fetch exact tunnel URL from Localtonet dashboard)
           echo "LOCALTONET_TUNNEL=https://localtonet.com/dashboard" >> $env:GITHUB_ENV
 
       - name: Verify RDP Accessibility
         run: |
           Write-Host "Localtonet Tunnel: $env:LOCALTONET_TUNNEL"
+          # Test local RDP port
           $test = Test-NetConnection -ComputerName "127.0.0.1" -Port 3389
           if (-not $test.TcpTestSucceeded) {
               Write-Error "TCP connection to RDP port 3389 failed"
@@ -59,10 +90,11 @@ jobs:
         run: |
           Write-Host "`n=== RDP ACCESS ==="
           Write-Host "Address: Check dashboard → $env:LOCALTONET_TUNNEL"
-          Write-Host "Username: muin12"
-          Write-Host "Password: muin12"
+          Write-Host "Username: Muin12"
+          Write-Host "Password: Muin12!!"
           Write-Host "==================`n"
 
+          # Keep runner active indefinitely (or until manually cancelled)
           while ($true) {
               Write-Host "[$(Get-Date)] RDP Active - Use Ctrl+C in workflow to terminate"
               Start-Sleep -Seconds 300
