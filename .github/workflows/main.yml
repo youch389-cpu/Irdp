@@ -1,0 +1,69 @@
+name: RDP
+
+on:
+  workflow_dispatch:
+
+jobs:
+  secure-rdp:
+    runs-on: windows-latest
+    timeout-minutes: 3600
+
+    steps:
+      - name: Configure Core RDP Settings
+        run: |
+          # Enable Remote Desktop and disable Network Level Authentication (if needed)
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' `
+                             -Name "fDenyTSConnections" -Value 0 -Force
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' `
+                             -Name "UserAuthentication" -Value 0 -Force
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' `
+                             -Name "SecurityLayer" -Value 0 -Force
+          netsh advfirewall firewall delete rule name="RDP-Localtonet"
+          netsh advfirewall firewall add rule name="RDP-Localtonet" dir=in action=allow protocol=TCP localport=3389
+          Restart-Service -Name TermService -Force
+
+      - name: Create RDP User (muin12)
+        run: |
+          $password = "muin12"
+          $securePass = ConvertTo-SecureString $password -AsPlainText -Force
+          New-LocalUser -Name "muin12" -Password $securePass -AccountNeverExpires
+          Add-LocalGroupMember -Group "Administrators" -Member "muin12"
+          Add-LocalGroupMember -Group "Remote Desktop Users" -Member "muin12"
+          echo "RDP_CREDS=User: muin12 | Password: muin12" >> $env:GITHUB_ENV
+
+      - name: Install Localtonet
+        run: |
+          Invoke-WebRequest -Uri "https://localtonet.com/download/localtonet-windows-amd64.zip" -OutFile "$env:TEMP\localtonet.zip"
+          Expand-Archive -Path "$env:TEMP\localtonet.zip" -DestinationPath "C:\localtonet" -Force
+          Remove-Item "$env:TEMP\localtonet.zip" -Force
+
+      - name: Establish Localtonet Connection
+        run: |
+          cd C:\localtonet
+          .\localtonet.exe authtoken ${{ secrets.LOCALTONET_AUTH_TOKEN }}
+          Start-Process -FilePath ".\localtonet.exe" -ArgumentList "tcp", "--port", "3389" -NoNewWindow
+          Start-Sleep -Seconds 10
+          echo "LOCALTONET_TUNNEL=https://localtonet.com/dashboard" >> $env:GITHUB_ENV
+
+      - name: Verify RDP Accessibility
+        run: |
+          Write-Host "Localtonet Tunnel: $env:LOCALTONET_TUNNEL"
+          $test = Test-NetConnection -ComputerName "127.0.0.1" -Port 3389
+          if (-not $test.TcpTestSucceeded) {
+              Write-Error "TCP connection to RDP port 3389 failed"
+              exit 1
+          }
+          Write-Host "TCP connectivity successful!"
+
+      - name: Maintain Connection
+        run: |
+          Write-Host "`n=== RDP ACCESS ==="
+          Write-Host "Address: Check dashboard → $env:LOCALTONET_TUNNEL"
+          Write-Host "Username: muin12"
+          Write-Host "Password: muin12"
+          Write-Host "==================`n"
+
+          while ($true) {
+              Write-Host "[$(Get-Date)] RDP Active - Use Ctrl+C in workflow to terminate"
+              Start-Sleep -Seconds 300
+          }
